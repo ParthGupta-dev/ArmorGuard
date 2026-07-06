@@ -15,6 +15,15 @@ import { cn } from "@/lib/utils";
 const SCAN_TYPES = ["default", "deep", "custom"] as const;
 const ALL_TOOLS = ["nmap", "katana", "ffuf", "arjun", "httpx", "nuclei", "nikto", "sqlmap", "hydra"] as const;
 
+function isWellFormedUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export default function NewScanDialog() {
   const { open, close } = useNewScan();
 
@@ -24,6 +33,7 @@ export default function NewScanDialog() {
   const [description, setDescription] = useState("");
   const [showConsent, setShowConsent] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [, navigate] = useLocation();
   const createScan = useCreateScan();
@@ -40,11 +50,13 @@ export default function NewScanDialog() {
     setDescription("");
     setScanType("default");
     setSelectedTools([...ALL_TOOLS]);
+    setErrorMsg(null);
     close();
   }
 
   // Fires POST /scan with an optional consentId, then navigates to the detail page.
   function launchScan(consentId: string | null) {
+    setErrorMsg(null);
     createScan.mutate(
       {
         data: {
@@ -61,12 +73,23 @@ export default function NewScanDialog() {
           resetAndClose();
           navigate(`/scans/${data.scanId}`);
         },
+        onError: (err) => {
+          // Backend rejected the target (e.g. invalid_target_url, consent_required) —
+          // surface the real reason instead of letting the scan silently never start.
+          setShowConsent(false);
+          setErrorMsg(err instanceof Error ? err.message : "Failed to start scan.");
+        },
       }
     );
   }
 
   function handleCreate() {
     if (!target.trim()) return;
+    if (!isWellFormedUrl(target.trim())) {
+      setErrorMsg("Enter a valid target URL starting with http:// or https://");
+      return;
+    }
+    setErrorMsg(null);
     if (scanType === "custom" && selectedTools.length === 0) return;
     // Local/private targets skip consent; public targets must acknowledge first.
     if (targetIsPublic) {
@@ -79,9 +102,15 @@ export default function NewScanDialog() {
   // Public-target path: record acknowledged consent, then launch with its id.
   function handleConfirmConsent() {
     if (!acknowledged) return;
+    setErrorMsg(null);
     createConsent.mutate(
       { targetUrl: target.trim() },
-      { onSuccess: (consent) => launchScan(consent.consentId) }
+      {
+        onSuccess: (consent) => launchScan(consent.consentId),
+        onError: (err) => {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to record consent.");
+        },
+      }
     );
   }
 
@@ -111,14 +140,20 @@ export default function NewScanDialog() {
               <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Target</label>
               <input
                 value={target}
-                onChange={e => setTarget(e.target.value)}
+                onChange={e => { setTarget(e.target.value); setErrorMsg(null); }}
                 placeholder="example.com or 10.0.0.0/24"
                 className="w-full mt-1.5 h-9 px-3 text-sm bg-muted/50 border border-border rounded-lg outline-none focus:border-primary/50 transition-colors"
                 data-testid="input-scan-target"
                 onKeyDown={e => e.key === "Enter" && handleCreate()}
                 autoFocus
               />
-              {targetIsPublic && (
+              {errorMsg && (
+                <p className="flex items-center gap-1.5 text-[11px] text-red-400 mt-1.5" data-testid="text-scan-target-error">
+                  <ShieldAlert className="w-3 h-3 flex-shrink-0" />
+                  {errorMsg}
+                </p>
+              )}
+              {!errorMsg && targetIsPublic && (
                 <p className="flex items-center gap-1.5 text-[11px] text-amber-400 mt-1.5">
                   <Globe className="w-3 h-3 flex-shrink-0" />
                   Public target — consent required before scanning.

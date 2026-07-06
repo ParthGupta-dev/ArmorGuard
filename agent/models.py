@@ -9,4 +9,5 @@ class Finding(BaseModel):
     description: str = Field(..., description="What was found")
     remediation: str = Field(..., description="How to fix it")
     evidence: Optional[str] = Field(None, description="Supporting evidence")
+    confidence: int = Field(100, description="Confidence score 0-100 that this is a true positive")
     createdAt: str = Field(..., description="Timestamp (ISO8601)")

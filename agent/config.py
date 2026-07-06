@@ -2,6 +2,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
+from agent.secrets_provider import get_secret
+
 # Explicitly target backend/.env so this module works regardless of CWD
 # (uvicorn from backend/, tests from repo root, Docker from /app — all the same path)
 _dotenv_path = Path(__file__).resolve().parent.parent / "backend" / ".env"
@@ -10,20 +12,21 @@ load_dotenv(dotenv_path=_dotenv_path)
 # Project Paths
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-# ArmorIQ Configuration
-raw_key = os.environ.get("ARMORIQ_API_KEY", "placeholder-api-key")
+# ArmorIQ Configuration — routed through get_secret() so SECRETS_PROVIDER=aws|vault
+# can supply these from a managed store instead of plain env vars in production.
+raw_key = get_secret("ARMORIQ_API_KEY", "placeholder-api-key")
 if not (raw_key.startswith("ak_live_") or raw_key.startswith("ak_claw_") or raw_key.startswith("ak_test_")):
     ARMORIQ_API_KEY = f"ak_test_{raw_key}"
 else:
     ARMORIQ_API_KEY = raw_key
 
-ARMORIQ_AGENT_ID = os.environ.get("ARMORIQ_AGENT_ID", "placeholder-agent-id")
+ARMORIQ_AGENT_ID = get_secret("ARMORIQ_AGENT_ID", "placeholder-agent-id")
 
 # LLM Configuration
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini").lower()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-CLAUDE_API_KEY = os.environ.get("CLAUDE_API_KEY", "")
+GEMINI_API_KEY = get_secret("GEMINI_API_KEY", "")
+GROQ_API_KEY = get_secret("GROQ_API_KEY", "")
+CLAUDE_API_KEY = get_secret("CLAUDE_API_KEY", "")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
 
@@ -46,3 +49,7 @@ HYDRA_WORDLIST = os.environ.get("HYDRA_WORDLIST", "")
 # Wordlist for ffuf route brute-forcing. The backend image bundles this list (see
 # scripts/wordlists/common.txt); override with FFUF_WORDLIST for local dev.
 FFUF_WORDLIST = os.environ.get("FFUF_WORDLIST", "/opt/tools/wordlists/common.txt")
+
+# Findings with a confidence score (0-100) below this are suppressed as likely false
+# positives before they're broadcast/persisted. 0 disables suppression entirely.
+CONFIDENCE_SUPPRESSION_THRESHOLD = int(os.environ.get("CONFIDENCE_SUPPRESSION_THRESHOLD", "40"))

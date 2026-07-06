@@ -1,3 +1,3 @@
 export * from "./generated/api";
 export * from "./generated/api.schemas";
-export { BACKEND_URL } from "./custom-fetch";
+export { BACKEND_URL, setAuthToken, apiFetch } from "./custom-fetch";

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { UseQueryResult, QueryKey } from "@tanstack/react-query";
-import { apiFetch, BACKEND_URL } from "../custom-fetch";
+import { apiFetch, BACKEND_URL, getAuthToken } from "../custom-fetch";
 import type {
   Scan,
   ScanLog,
@@ -210,7 +210,8 @@ export function useGetScanLogs(id: string): {
       queryClient.invalidateQueries({ queryKey: ["report", id] });
     };
 
-    const wsUrl = BACKEND_URL.replace(/^http/, "ws") + `/ws/scan/${id}`;
+    const token = getAuthToken();
+    const wsUrl = BACKEND_URL.replace(/^http/, "ws") + `/ws/scan/${id}${token ? `?token=${token}` : ""}`;
     const ws = new WebSocket(wsUrl);
 
     ws.onmessage = (e) => {
@@ -236,7 +237,8 @@ export function useGetScanLogs(id: string): {
           const tool = String(msg.data.tool ?? "");
           const status = String(msg.data.status ?? "");
           const text = String(msg.data.message ?? status);
-          push(tool ? `[${tool}] ${text}` : text, status === "running" ? "info" : "ok");
+          const level = status === "error" ? "error" : status === "skipped" ? "warn" : status === "running" ? "info" : "ok";
+          push(tool ? `[${tool}] ${text}` : text, level);
           // Refetch scan status so the progress bar advances live as each tool finishes.
           queryClient.invalidateQueries({ queryKey: getGetScanQueryKey(id) });
         } else if (msg.event === "agent_reasoning") {

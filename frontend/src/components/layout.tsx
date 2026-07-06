@@ -14,15 +14,27 @@ import {
   LogOut,
   KeyRound,
   Shield,
+  ShieldAlert,
+  FileText,
+  History,
+  Database,
+  Wrench,
+  Settings,
 } from "lucide-react";
 import { useTheme } from "@/components/ui/theme-provider";
-import { useListNotifications, useMarkAllNotificationsRead, getListNotificationsQueryKey, useListScans } from "@workspace/api-client-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useListNotifications, useMarkAllNotificationsRead, getListNotificationsQueryKey, useListScans, apiFetch } from "@workspace/api-client-react";
+import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { useNewScan } from "@/hooks/use-new-scan";
 import { cn } from "@/lib/utils";
 
 const navItems = [
   { path: "/", icon: LayoutDashboard, label: "Dashboard" },
+  { path: "/vulnerabilities", icon: ShieldAlert, label: "Vulnerabilities" },
+  { path: "/reports", icon: FileText, label: "Reports" },
+  { path: "/history", icon: History, label: "History" },
+  { path: "/assets", icon: Database, label: "Assets" },
+  { path: "/fixes", icon: Wrench, label: "Fixes" },
+  { path: "/settings", icon: Settings, label: "Settings" },
 ];
 
 function relTime(ts: string) {
@@ -191,6 +203,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [showProfile, setShowProfile] = useState(false);
   const { data: notifications } = useListNotifications();
   const unreadCount = notifications?.filter(n => !n.read).length ?? 0;
+  const { data: config } = useQuery({ queryKey: ["config"], queryFn: () => apiFetch<{use_mock: boolean}>("/config") });
 
   const currentNav = navItems.find(n => n.path === location || (n.path !== "/" && location.startsWith(n.path)));
 
@@ -315,10 +328,24 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Top bar */}
         <header className="h-12 flex-shrink-0 border-b border-border flex items-center justify-between px-5 bg-card/80 backdrop-blur-sm">
           {/* Breadcrumb */}
-          <div className="flex items-center gap-1.5 text-sm">
-            <span className="text-muted-foreground">ArmorGuard</span>
-            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/50" />
-            <span className="font-semibold">{currentNav?.label ?? "Production"}</span>
+          <div className="flex items-center gap-4 text-sm">
+            <div className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">ArmorGuard</span>
+              <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/50" />
+              <span className="font-semibold">{currentNav?.label ?? "Production"}</span>
+            </div>
+            
+            {/* ArmorIQ Badge */}
+            {config && (
+              <div className={cn(
+                "px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border",
+                config.use_mock 
+                  ? "bg-yellow-500/10 text-yellow-600 border-yellow-500/20 dark:text-yellow-400"
+                  : "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:text-blue-400"
+              )}>
+                ArmorIQ: {config.use_mock ? "Mock" : "Live"}
+              </div>
+            )}
           </div>
 
           {/* Right actions */}

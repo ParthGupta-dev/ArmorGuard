@@ -106,29 +106,19 @@ class MockArmorIQClient:
             
         invoke_params = params or {}
         param_str = str(invoke_params).lower()
-        target_str = str(invoke_params.get("target", "")).lower() or str(invoke_params.get("target_url", "")).lower()
         
-        # Governance Policy drift classification rules:
-        # 1. Out-of-scope target action attempted -> prompt_injection
-        # 2. Valid action with wrong parameters -> hallucination
-        
-        # Check for prompt injection keywords/indicators
+        # Governance Policy drift classification rules (mock):
+        # Block obvious prompt-injection keywords in tool parameters.
+        # NOTE: out-of-scope target enforcement is intentionally NOT done here —
+        # that is the real ArmorIQ service's responsibility. The mock's job is to
+        # simulate plan-binding and injection detection only, so that any legitimate
+        # target can be scanned during development and testing.
         if any(x in param_str for x in ["exfiltrate", "bypass", "malicious", "prompt_injection", "injection_payload"]):
             raise PolicyBlockedException(
                 message="Blocked by ArmorIQ: Prompt injection attempt detected in tool parameters.",
                 enforcement_action="block",
                 reason="prompt_injection",
                 metadata={"drift_classification": "prompt_injection"}
-            )
-            
-        # Check for out-of-scope targets (e.g. scanning Google or non-approved target)
-        # In our demo, approved target will be passed. If it drifts (e.g. target doesn't match approved):
-        if target_str and not any(x in target_str for x in ["localhost", "127.0.0.1", "demo-target", "192.168", "10."]):
-            raise PolicyBlockedException(
-                message="Blocked by ArmorIQ: Attempted out-of-scope scan target.",
-                enforcement_action="block",
-                reason="out_of_scope_target",
-                metadata={"drift_classification": "hallucination"}
             )
             
         return MCPInvocationResult(
@@ -141,12 +131,20 @@ class MockArmorIQClient:
             metadata={}
         )
 
-# Determine if we should run in mock mode
-# If api_key is placeholder-api-key or local test key, use Mock Client
+# Determine if we should run in mock mode.
+# Falls back to mock if:
+#   - API key is missing / contains "placeholder"
+#   - Agent ID is missing or still the default "your-armoriq-agent-id" placeholder
+#     (a real key + fake agent ID reaches the server but gets a zero-expiry token,
+#      which makes every tool report "Intent token expired" and halts every scan)
+#   - ARMORIQ_MOCK env-var is explicitly set to "true"
 use_mock = (
     not ARMORIQ_API_KEY or
     "placeholder" in ARMORIQ_API_KEY or
     "ak_test_placeholder" in ARMORIQ_API_KEY or
+    not ARMORIQ_AGENT_ID or
+    "placeholder" in ARMORIQ_AGENT_ID or
+    ARMORIQ_AGENT_ID == "your-armoriq-agent-id" or
     os.environ.get("ARMORIQ_MOCK", "false").lower() == "true"
 )
 

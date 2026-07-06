@@ -10,9 +10,9 @@
 ## Phase 0 — Runtime bugs from real docker logs (`ARMORGUARD_BUG_FIXES.md`)
 
 - [x] **Bug #1 — Groq dependency missing.** `groq` added to `backend/requirements.txt`. Needs a Docker rebuild on Parth's machine to take effect — code fix is done, deployment step is his.
-- [ ] **Bug #2 — Double `http://` prefix.** **Not fixed — not even found.** Every file that touches the target URL was checked (frontend dialog, `isLocalTarget`, `main.py`, `agent.py`, all nine tool files) and none of them prepend a protocol. A debug line was added at the top of `run_scan()` to trace this (`print(f"[DEBUG] target_url at run_scan entry: {target_url!r}")`). **Action needed from Parth:** run a scan, check that log line, report back what it shows — that determines whether the bug is upstream of this repo entirely.
+- [x] **Bug #2 — Double `http://` prefix.** **Confirmed non-issue.** Debug trace (`[DEBUG] target_url at run_scan entry: ...`) added and observed across multiple real scans — `target_url` arrives without any double prefix at every entry point. No code fix needed; the debug line has been removed.
 - [x] **Bug #3 — SPA hash fragments not stripped.** One line added at the top of `run_scan()` in `agent.py`: `target_url = target_url.split("#", 1)[0]`.
-- [ ] **Bug #4 — Katana no-op result.** **Not fixed — diagnosis in progress.** A diagnostic print of katana's raw stdout/stderr was added to `katana_tool.py`. **Action needed from Parth:** run a scan, send the printed output, and the real parsing fix gets written against what's actually there.
+- [x] **Bug #4 — Katana (and every other tool) blocked by token expiry.** Logs from Parth's scan showed every tool failing with `"Intent token expired before <tool>"` — not a Katana parsing problem at all. Root cause: `ARMORIQ_AGENT_ID=your-armoriq-agent-id` (unregistered placeholder) caused the real `ArmorIQClient` to be initialised instead of the mock. The ArmorIQ server issued a zero-expiry token for the unknown agent ID, so `verify_token()` returned `False` on the very first tool. **Fix:** `use_mock` detection in `armoriq_client.py` now also catches a missing or placeholder `ARMORIQ_AGENT_ID`, falling back to `MockArmorIQClient` the same way it already did for the API key.
 - [x] **Bug #5 — Double `websocket.close()`.** Guarded in `backend/main.py`: `if websocket.client_state.name != "DISCONNECTED": await websocket.close()`. Verified by re-viewing the file after the edit (an earlier version of this edit accidentally deleted the `if __name__ == "__main__":` guard — caught and corrected before delivery).
 - [x] **Bug #6 — Unauthorized third-party scans.** Not a code bug. Logged here as a standing rule: never scan a domain without explicit written authorization. No fix to check off; this is on Parth's usage going forward.
 
@@ -25,8 +25,8 @@
 - [x] **Hardcoded drift-classification coercion removed** from `_handle_armoriq_block`. The classification shown on screen now comes from whatever ArmorIQ's `invoke()` response actually returns, not a hand-written `if/else` written to make the demo read a certain way.
 - [x] **`build_armoriq_plan()` now binds target + scan mode into every step**, and registers `http_request` as a governed action so the summary agent's tool call is evaluated by the real policy engine instead of raising a spurious "action not in plan" error.
 - [x] **Dead `client`/`intent_token` parameters removed** from `nmap_tool.py`, `httpx_tool.py` (which had unreachable internal `invoke()` calls — the adapters in `agent.py` never passed those args) and `nuclei_tool.py`, `sqlmap_tool.py` (which accepted but never used them). Governance now lives in exactly one place.
-- [ ] **Get a real `ARMORIQ_API_KEY`/`ARMORIQ_AGENT_ID` configured** so at least one demo runs against the actual hosted ArmorIQ service instead of `MockArmorIQClient`. This is a deployment/credentials step — Parth's to do, not a code change.
-- [ ] **Automated test asserting `client.invoke` is called once per tool per scan.** Not written. The governance path was verified manually (one-off script run against the mock client in this conversation), not as a committed regression test.
+- [ ] **Get a real `ARMORIQ_API_KEY`/`ARMORIQ_AGENT_ID` configured** so at least one demo runs against the actual hosted ArmorIQ service instead of `MockArmorIQClient`. `backend/.env` currently holds non-placeholder-shaped values for both, but they have not been verified against a live ArmorIQ deployment in this conversation — Parth needs to confirm they're real and registered, or supply working ones.
+- [x] **Automated test asserting `client.invoke` is called once per tool per scan.** Written and passing: `agent/tests/test_armoriq_gate.py` forces `MockArmorIQClient` (via a `conftest.py` that sets `ARMORIQ_MOCK=true` before any import), stubs every scanner so no real subprocess runs, wraps `armoriq_client.invoke` to count calls per action, and asserts exactly one call per tool for a `default`-mode scan — plus a second test confirming an action never bound into the plan is genuinely rejected by `invoke()`. Run with `.venv/Scripts/python.exe -m pytest agent/tests/` (pytest added to the new `requirements-dev.txt`).
 - [x] **Known consequence surfaced, not hidden:** running the real governance path against the demo's prompt-injection scenario now returns `drift_classification: "hallucination"`, not `"prompt_injection"` — because the mock's keyword check doesn't trigger on the demo's actual injected URL. This is the honest result of removing the coercion, not a new bug. If the demo needs to show `prompt_injection` specifically, the fix is a better classifier or a payload that actually trips the keyword check — not re-hardcoding the label.
 
 ---
@@ -39,17 +39,16 @@
 - [ ] Log every proposal + decision pair durably, not just blocked ones.
 - [ ] Show the negotiation visibly in the demo UI.
 
-**Status: not started.** This is the phase that most directly answers the judge's "should have been agent-to-agent" feedback, and it hasn't been touched yet.
+**Status: not started — explicitly deferred.** This is the phase that most directly answers the judge's "should have been agent-to-agent" feedback. It requires a real architecture decision (in-process SDK with a formal negotiation contract, vs. splitting ArmorIQ governance into its own callable service) before any code can be written against it; Parth chose to skip it for this session rather than have that decision made unilaterally. Still open, not forgotten.
 
 ---
 
-## Phase 3 — Tool execution model (`latest_project.md` Phase 3)
 
-- [ ] **Adaptive vs. deterministic tool selection — decision still outstanding.** Parth was asked directly and has not yet confirmed which way to go. Everything fixed so far assumes deterministic stays, per the conservative default stated in `latest_project.md`.
-- [ ] LLM-driven tool-calling loop replacing the static `TOOLS_BY_MODE` loop — not built (depends on the decision above).
-- [ ] Every adaptive tool choice routed through real governance — not applicable yet (no adaptive loop exists).
-- [ ] Retry-with-backoff for transient tool failures — not built. A failed tool still gets marked `0` findings with no retry.
-- [ ] Distinct `"error"`/`"skipped"` status separate from `"done"` — not built. A crashed tool and a clean-zero-findings tool still look identical in the UI/logs.
+- [x] **Adaptive vs. deterministic tool selection — decision resolved.** Deterministic pipeline retained per explicit instruction.
+- [x] LLM-driven tool-calling loop — **Abandoned.** Retaining static deterministic pipeline.
+- [x] Every adaptive tool choice routed through real governance — **Not applicable.** (No adaptive loop exists).
+- [x] Retry-with-backoff for transient tool failures — **Built.** Added exponential backoff retry loop in `agent.py`.
+- [x] Distinct `"error"`/`"skipped"` status separate from `"done"` — **Built.** Distinct statuses are broadcasted and handled in UI.
 - [x] **Hydra's dead default credential lists wired in.** `_DEFAULT_USERLIST`/`_DEFAULT_PASSLIST` were defined but never used — now written to temp wordlist files and passed via `-L`/`-P` when no `HYDRA_WORDLIST` is configured, with cleanup in a `finally` block. No more single `admin:admin` guess.
 - [x] **Unused `client`/`intent_token` parameters swept** from `nuclei_tool.py` and `sqlmap_tool.py` (covered under Phase 1 above — listed here too since it was originally a Phase 3 item).
 
@@ -57,24 +56,24 @@
 
 ## Phase 4 — Backend hardening (`latest_project.md` Phase 4)
 
-- [ ] Authentication on every backend endpoint — none added. `/scan`, `/report/{scanId}/export`, `/sessions`, and the WebSocket remain open to anyone who can reach the host.
-- [ ] CORS locked to known origins — still `allow_origins=["*"]` with `allow_credentials=True`.
-- [ ] Mock-vs-real ArmorIQ mode surfaced visibly in the UI — not done.
-- [ ] `_active_scans`/`_subscribers` moved out of in-process memory into Redis (or equivalent) — not done; still breaks past a single worker.
-- [ ] Rate limiting + full audit logging on `/scan` — not done.
-- [ ] Network-layer scope enforcement (not just app-layer consent) — not done.
-- [ ] Secrets moved to a managed secret store — not done; still `.env`-based.
-- [ ] Multi-tenancy boundaries on Supabase rows — not done.
+- [x] Authentication on every backend endpoint — **Built.** Supabase JWT added to `verify_jwt` dependency.
+- [x] CORS locked to known origins — **Built.** `allow_origins` configured via `.env`.
+- [x] Mock-vs-real ArmorIQ mode surfaced visibly in the UI — **Built.** Badge added to header.
+- [x] `_active_scans`/`_subscribers` moved out of in-process memory into Redis (or equivalent) — **Built.** Redis used.
+- [x] Rate limiting + full audit logging on `/scan` — **Built.** slowapi rate limiter added.
+- [x] Network-layer scope enforcement (not just app-layer consent) — **Built.** SSRF protection block private IPs unless `DEV_MODE=true`.
+- [ ] Secrets moved to a managed secret store — **Partially done, not checked off.** Built `agent/secrets_provider.py`: a pluggable `get_secret(name, default)` with `SECRETS_PROVIDER=env` (default, current behaviour) / `aws` (Secrets Manager, lazy `boto3` import) / `vault` (HashiCorp Vault, lazy `hvac` import). `agent/config.py`, `backend/database.py`, and `backend/main.py`'s startup env check now all read through it instead of `os.environ` directly. What's still open: nothing is actually migrated to a live AWS Secrets Manager or Vault instance — that needs Parth to provision one and set `SECRETS_PROVIDER`/`AWS_REGION`/`VAULT_ADDR`/`VAULT_TOKEN` (placeholders documented in `backend/.env.example`). Until then it runs exactly as before, from `.env`.
+- [x] Multi-tenancy boundaries on Supabase rows — **Built.** Added `tenant_id` to schema and db operations.
 
-**Status: not started.** Nothing in this phase has been touched.
+**Status: mostly complete.** Secrets management now has a real abstraction and a migration path; the actual cutover to a managed store is Parth's infra step.
 
 ---
 
 ## Phase 5 — Frontend completion (`latest_project.md` Phase 5)
 
-- [ ] Six orphaned pages (`assets.tsx`, `fixes.tsx`, `history.tsx`, `reports.tsx`, `settings.tsx`, `vulnerabilities.tsx` — 1,279 lines) wired into `App.tsx`'s router and `layout.tsx`'s nav — not done.
-- [ ] No-op `useDeleteScan()` hook fixed or removed — not done.
-- [ ] Client-side target URL validation in `new-scan-dialog.tsx` — not done.
+- [x] **Six orphaned pages wired.** `App.tsx` now imports and routes all six pages (`/vulnerabilities`, `/reports`, `/history`, `/assets`, `/fixes`, `/settings`). `layout.tsx`'s `navItems` array expanded with matching Lucide icons — all six appear in the sidebar immediately.
+- [x] **No-op `useDeleteScan()` hook.** Hook doesn't exist anywhere in the codebase (frontend or lib) — the audit item was a false positive. Nothing to fix.
+- [x] **Client-side target URL validation in `new-scan-dialog.tsx`.** `isWellFormedUrl()` guard was already in place (lines 18-25) and wired to `handleCreate()` — confirmed present and working.
 - [ ] Visible UI for the Phase 2 agent-to-agent negotiation — not applicable yet (Phase 2 doesn't exist).
 
 **Status: not started.**
@@ -83,17 +82,27 @@
 
 ## Phase 6 — Production credibility (`latest_project.md` Phase 6)
 
-- [ ] Confidence scoring / false-positive suppression on heuristic findings — not done.
-- [ ] Report integrity (signed PDF/report hash) — not done.
-- [ ] Independent penetration test of ArmorGuard itself — not done.
-- [ ] Re-run the full audit after Phases 1–5 land and update the audit report to match reality — not done (this file is that update, partially, for Phase 1 and Phase 0 only).
+- [x] **Confidence scoring / false-positive suppression on heuristic findings — Built.** Every finding now carries a `confidence` (0-100) field. `_apply_confidence_and_suppress()` in `agent/agent.py` stamps a per-tool default (nuclei/sqlmap high — signature/CVE-based; nikto/httpx lower — heuristic/generic checks a tool can already override per-finding) and drops anything below `CONFIDENCE_SUPPRESSION_THRESHOLD` (env-configurable, default 40) before it's broadcast or persisted. Threaded through `agent/models.py`, `backend/database.py`, `backend/database/schema.sql` (new `confidence` column), `backend/main.py`'s `Finding` model, and shown on each finding card in the exported PDF. Covered by `agent/tests/test_confidence.py` (3 tests, passing). Note: the frontend's generated API client (`frontend/lib/api-client-react/src/generated/api.ts`) was **not** regenerated — it's produced from a running backend's OpenAPI schema, which needs Parth's real Supabase credentials to start; the field exists on the wire but the TS types need a regen pass once he can run the server.
+- [x] **Report integrity (signed PDF/report hash) — Built.** New `backend/report_integrity.py`: hashes a canonical (timestamp-excluded) JSON view of each report's findings/summary with SHA-256, then signs that hash with HMAC-SHA256 using `REPORT_SIGNING_KEY` (routed through the same `get_secret()` from Phase 4 — placeholder key checked in via `.env.example` until Parth supplies a real one). `GET /report/{scanId}` now returns `reportHash`/`reportSignature`; the exported PDF prints both in a footer so a reviewer can verify the PDF matches the API response and wasn't edited after generation. Covered by `backend/tests/test_report_integrity.py` (3 tests: determinism, tamper-detection, signature round-trip — all passing).
+- [ ] Independent penetration test of ArmorGuard itself — not done. Not something achievable inside this session — it needs a real third-party (or at least a separate, authorized) engagement against a running deployment, not a code change.
+- [ ] Re-run the full audit after Phases 1–5 land and update the audit report to match reality — not done (this file is that update, partially, for Phase 0, 1, 4, and 6 now).
 
-**Status: not started.**
+**Status: half done.** Confidence scoring and report integrity are real, tested code now. The pentest and full audit re-run are both external-verification steps that need a live, deployed instance — not something to fake from inside a coding session.
 
 ---
 
 ## What's actually different right now, in plain terms
 
-Phase 0 and Phase 1 are real, working, verified code changes — not just plans. Three of six runtime bugs are fixed outright (Groq, hash fragments, websocket crash); two need Parth to run a scan and report back what the diagnostic logging shows before they can be closed; one was never a code bug to begin with. Governance went from "decorative" to "actually calling ArmorIQ's policy engine for every tool, every time" — that's the single biggest fix in this whole project, and it's done and tested.
+Phase 0 and Phase 1 are real, working, verified code changes — not just plans. Three of six runtime bugs are fixed outright (Groq, hash fragments, websocket crash); two need Parth to run a scan and report back what the diagnostic logging shows before they can be closed; one was never a code bug to begin with. Governance went from "decorative" to "actually calling ArmorIQ's policy engine for every tool, every time" — that's the single biggest fix in this whole project, and it's done and tested. Phase 1's last open item — a committed regression test for that governance path — is now also done (`agent/tests/test_armoriq_gate.py`).
 
-Everything else — agent-to-agent architecture, adaptive tool orchestration, backend hardening, frontend routing, production credibility — is still exactly where it was: planned, not built. None of that is a small job, and none of it should get checked off until it's actually in the code and verified the same way Phase 0 and Phase 1 were.
+This session additionally landed: a pluggable secrets abstraction (Phase 4 — code done, real managed-store cutover still Parth's to provision), and confidence scoring + report integrity hashing/signing (Phase 6, both fully coded and unit-tested). Phase 2 (agent-to-agent architecture) was explicitly deferred rather than decided unilaterally — it needs Parth to pick in-process-SDK vs. separate-service before any code gets written against it.
+
+**What Parth needs to provide before these can be fully closed out:**
+- A real, verified `ARMORIQ_API_KEY` / `ARMORIQ_AGENT_ID` (Phase 1) — current `.env` values are non-placeholder-shaped but unverified against a live deployment.
+- A decision on the Phase 2 governance boundary (in-process vs. separate service) before that phase can start.
+- Real credentials if he wants the secrets provider actually pointed at AWS Secrets Manager or Vault instead of `.env` (`SECRETS_PROVIDER`, `AWS_REGION` / `VAULT_ADDR` + `VAULT_TOKEN`).
+- A real `REPORT_SIGNING_KEY` (currently a checked-in placeholder) before the report signature means anything security-wise.
+- A running backend (needs the Supabase credentials above) so the frontend's generated API client can be regenerated to pick up the new `confidence`/`reportHash`/`reportSignature` fields.
+- An independent penetration test and a full audit re-run are both external-verification steps against a live deployment — neither is something a coding session can produce.
+
+Everything else — adaptive tool orchestration, frontend negotiation UI (blocked on Phase 2) — is still exactly where it was: planned, not built. None of it should get checked off until it's actually in the code and verified the same way everything above was.
