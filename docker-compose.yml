@@ -7,6 +7,8 @@ services:
       - "8000:8000"
     env_file:
       - ./backend/.env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
     # NOTE: backend is NOT run in privileged mode by default.
     # Open Question: Will Nmap raw sockets require privileged: true in this container?
     # Non-privileged TCP connect scans (-sT) may cover the target without root privileges,
@@ -29,6 +31,8 @@ services:
     command: npm run dev -- --host 0.0.0.0 --port 3000
     environment:
       - VITE_BACKEND_URL=http://localhost:8000
+      - VITE_SUPABASE_URL=${VITE_SUPABASE_URL:-https://srkgfsovyqudqukycwym.supabase.co}
+      - VITE_SUPABASE_ANON_KEY=${VITE_SUPABASE_ANON_KEY:-}
     networks:
       - armorguard-net
 
@@ -38,6 +42,13 @@ services:
       dockerfile: Dockerfile
     ports:
       - "5000:5000"
+    networks:
+      - armorguard-net
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
     networks:
       - armorguard-net
 

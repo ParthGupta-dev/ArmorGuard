@@ -1,6 +1,7 @@
 import asyncio
 import traceback
 import urllib.request
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 from agent.tools.hydra_tool import run_hydra_scan
@@ -23,10 +24,31 @@ from agent.tools.nuclei_tool import run_nuclei_scan
 from agent.tools.nikto_tool import run_nikto_scan
 from agent.tools.httpx_tool import run_httpx_scan
 from agent.tools.sqlmap_tool import run_sqlmap_scan
+from agent.exceptions import AgentHaltedException, ToolSkippedException
+from agent.config import CONFIDENCE_SUPPRESSION_THRESHOLD
+
+logger = logging.getLogger("armorguard-agent")
+
+# Default confidence (0-100) assigned to a finding when the tool that produced it
+# doesn't set its own. Signature/CVE-based tools (nuclei, sqlmap) get high confidence;
+# tools that report heuristically (nikto's generic warnings, httpx's header checks)
+# get lower confidence so they can be suppressed as likely false positives without
+# hiding real, high-signal findings from the other tools.
+_DEFAULT_CONFIDENCE = {
+    "nmap": 90, "ffuf": 85, "arjun": 85, "httpx": 55,
+    "nuclei": 95, "nikto": 50, "sqlmap": 90, "hydra": 90,
+}
 
 
-class AgentHaltedException(Exception):
-    pass
+def _apply_confidence_and_suppress(tool_name: str, findings: List[dict]) -> tuple:
+    """Stamp each finding with a confidence score (if the tool didn't already set
+    one) and drop anything below CONFIDENCE_SUPPRESSION_THRESHOLD. Returns
+    (kept, suppressed_count)."""
+    default = _DEFAULT_CONFIDENCE.get(tool_name, 75)
+    for f in findings:
+        f.setdefault("confidence", default)
+    kept = [f for f in findings if f["confidence"] >= CONFIDENCE_SUPPRESSION_THRESHOLD]
+    return kept, len(findings) - len(kept)
 
 
 @dataclass
@@ -81,6 +103,13 @@ def _build_model():
 async def _handle_armoriq_block(deps: ScanContext, exc: Exception, attempted_action: str) -> None:
     meta = getattr(exc, "metadata", {}) or {}
     drift_class = meta.get("drift_classification", "unknown")
+    # Supabase CHECK constraint only accepts these two values — normalise anything
+    # else (e.g. "unknown" from a token-expiry IntentMismatchException that carries
+    # no metadata) to "hallucination" so the DB insert doesn't cascade-fail and
+    # swallow the real block event.
+    _ALLOWED_DRIFT_CLASSES = {"prompt_injection", "hallucination"}
+    if drift_class not in _ALLOWED_DRIFT_CLASSES:
+        drift_class = "hallucination"
     error_code = getattr(exc, "reason", "blocked")
 
     await deps.broadcast({"event": "intent_drift_detected", "data": {
@@ -217,27 +246,51 @@ SCANNERS = {
 
 
 async def _run_scanner(scanner: Scanner, deps: ScanContext) -> int:
-    """Execute one scanner's full lifecycle: broadcast running → ArmorIQ gate →
-    run in a thread → stream findings → broadcast done. Returns the finding count.
+    """Execute one scanner's full lifecycle with retries. Returns finding count.
     Raises AgentHaltedException if ArmorIQ blocks the action."""
+    max_retries = 3
+
     await deps.broadcast({"event": "tool_status", "data": {
         "tool": scanner.name, "status": "running",
         "message": scanner.running_message or f"Running {scanner.name}...",
     }})
-    try:
-        await _armoriq_gate(deps, scanner.name, deps.target_url)
-    except (PolicyBlockedException, IntentMismatchException) as e:
-        await _handle_armoriq_block(deps, e, scanner.name)
-        raise AgentHaltedException(str(e))
-    findings = await asyncio.to_thread(scanner.run, deps)
-    for f in findings:
-        await deps.broadcast({"event": "finding_discovered", "data": f})
-    done_msg = (scanner.done_message(deps, findings) if scanner.done_message
-                else f"{scanner.name} complete — {len(findings)} finding(s).")
-    await deps.broadcast({"event": "tool_status", "data": {
-        "tool": scanner.name, "status": "done", "message": done_msg,
-    }})
-    return len(findings)
+    
+    for attempt in range(1, max_retries + 1):
+        try:
+            await _armoriq_gate(deps, scanner.name, deps.target_url)
+        except (PolicyBlockedException, IntentMismatchException) as e:
+            await _handle_armoriq_block(deps, e, scanner.name)
+            raise AgentHaltedException(str(e))
+            
+        try:
+            findings = await asyncio.to_thread(scanner.run, deps)
+            findings, suppressed = _apply_confidence_and_suppress(scanner.name, findings)
+            for f in findings:
+                await deps.broadcast({"event": "finding_discovered", "data": f})
+            done_msg = (scanner.done_message(deps, findings) if scanner.done_message
+                        else f"{scanner.name} complete — {len(findings)} finding(s).")
+            if suppressed:
+                done_msg += f" ({suppressed} low-confidence finding(s) suppressed.)"
+            await deps.broadcast({"event": "tool_status", "data": {
+                "tool": scanner.name, "status": "done", "message": done_msg,
+            }})
+            return len(findings)
+        except ToolSkippedException as e:
+            await deps.broadcast({"event": "tool_status", "data": {
+                "tool": scanner.name, "status": "skipped", "message": str(e),
+            }})
+            return 0
+        except Exception as e:
+            if attempt == max_retries:
+                await deps.broadcast({"event": "tool_status", "data": {
+                    "tool": scanner.name, "status": "error", "message": f"{scanner.name} failed after {max_retries} attempts: {str(e)}",
+                }})
+                return 0
+            
+            logger.warning("Tool %s attempt %d failed: %s. Retrying...", scanner.name, attempt, e)
+            await asyncio.sleep(2 ** attempt)  # exponential backoff
+    
+    return 0
 
 
 # Model is built once, after the .env is loaded by the backend process.
@@ -329,7 +382,6 @@ async def run_scan(
     keeps ordering deterministic and avoids parallel-tool-call resource conflicts.
     """
     target_url = target_url.split("#", 1)[0]
-    print(f"[DEBUG] target_url at run_scan entry: {target_url!r}")  # Bug #2 trace — remove once confirmed clean
 
     await broadcast({"event": "scan_started", "data": {"scanId": scan_id}})
 
@@ -365,9 +417,10 @@ async def run_scan(
             except AgentHaltedException:
                 return  # intent_drift_detected + agent_halted already broadcast
             except Exception as e:
-                # One tool failing must not abort the whole scan.
+                # Should not reach here typically due to retry loop catching exceptions,
+                # but left as safety net.
                 await broadcast({"event": "tool_status", "data": {
-                    "tool": name, "status": "done", "message": f"{name} error: {e}",
+                    "tool": name, "status": "error", "message": f"{name} error: {e}",
                 }})
                 results[name] = 0
 

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 from agent.config import SQLMAP_PATH
+from agent.exceptions import ToolSkippedException
 
 
 def run_sqlmap_scan(
@@ -17,12 +18,11 @@ def run_sqlmap_scan(
     param_urls: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     # Prefer the parameterised URLs discovered by katana — those are the real injection
-    # candidates. Fall back to the classic /search?q= probe only when discovery found
-    # no parameters at all, so the tool still does something against a bare target.
-    if param_urls:
-        targets = list(dict.fromkeys(param_urls))[:8]  # cap to bound runtime
-    else:
-        targets = [urljoin(target_url.rstrip("/") + "/", "search?q=test")]
+    # candidates. If none were found, skip sqlmap entirely.
+    if not param_urls:
+        raise ToolSkippedException("No parameterised URLs discovered to test.")
+        
+    targets = list(dict.fromkeys(param_urls))[:8]  # cap to bound runtime
 
     print(f"[sqlmap_tool] Testing {len(targets)} parameterised URL(s) for SQL injection")
 

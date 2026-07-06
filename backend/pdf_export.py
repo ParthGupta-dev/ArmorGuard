@@ -54,6 +54,8 @@ def _finding_card(finding, styles) -> KeepTogether:
         Paragraph(_esc(finding.description), body),
         Paragraph("Remediation", label),
         Paragraph(_esc(finding.remediation), body),
+        Paragraph("Confidence", label),
+        Paragraph(f"{finding.confidence}%", body),
     ]
 
     if finding.evidence:
@@ -120,6 +122,21 @@ def generate_report_pdf(report) -> bytes:
     story.append(Paragraph(f"<b>Scan ID:</b> {_esc(report.scan_id)}", meta))
     story.append(Paragraph(f"<b>Generated:</b> {generated}", meta))
     story.append(Spacer(1, 0.2 * inch))
+
+    # --- Integrity footer: hash + HMAC signature over report content, so a reader
+    # can verify this PDF matches the report's findings byte-for-byte and wasn't
+    # edited after generation. ---
+    report_hash = getattr(report, "report_hash", None)
+    report_signature = getattr(report, "report_signature", None)
+    if report_hash:
+        integrity_style = ParagraphStyle(
+            "rpt_integrity", parent=styles["Normal"], fontName="Courier",
+            fontSize=7, textColor=colors.HexColor("#64748b"), spaceAfter=1,
+        )
+        story.append(Paragraph(f"Report hash (SHA-256): {_esc(report_hash)}", integrity_style))
+        if report_signature:
+            story.append(Paragraph(f"Signature (HMAC-SHA256): {_esc(report_signature)}", integrity_style))
+        story.append(Spacer(1, 0.15 * inch))
 
     # --- Executive Summary ---
     story.append(Paragraph("Executive Summary", styles["Heading2"]))

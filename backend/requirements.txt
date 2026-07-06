@@ -10,3 +10,5 @@ reportlab
 sqlmap
 arjun
 groq
+redis
+slowapi
