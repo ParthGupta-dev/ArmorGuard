@@ -21,6 +21,14 @@ _SEV_ORDER = ["Critical", "High", "Medium", "Low"]
 
 
 def _finding_card(finding, styles) -> KeepTogether:
+    try:
+        from backend import pdf_export_rs
+    except ImportError:
+        return _finding_card_py(finding, styles)
+    return pdf_export_rs.finding_card(finding, styles)
+
+
+def _finding_card_py(finding, styles) -> KeepTogether:
     sev_color = _SEV_COLOR.get(finding.severity, colors.grey)
 
     # Two-cell header: colored severity badge | title
